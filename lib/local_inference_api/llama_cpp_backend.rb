@@ -51,11 +51,12 @@ class LocalInferenceApi
 
     private
 
-    # First model whose id matches model_match, tagged with the capabilities vision? reads
+    # First model whose id matches model_match, tagged with the capabilities vision? reads.
+    # llama.cpp's key is 'id'; callers read Ollama's 'name' (LocalInferenceApi.update_model)
     def match_served_model(vision:)
       models = get_json('v1/models')&.dig('data')
       model = Array(models).find { |m| m.is_a?(Hash) && m['id'].to_s.include?(config.model_match) }
-      model&.merge('capabilities' => vision ? ['vision'] : [])
+      model&.merge('name' => model['id'], 'capabilities' => vision ? ['vision'] : [])
     end
 
     def chat_path

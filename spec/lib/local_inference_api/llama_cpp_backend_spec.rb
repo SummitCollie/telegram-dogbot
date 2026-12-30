@@ -8,6 +8,7 @@ RSpec.describe LocalInferenceApi::LlamaCppBackend do
   let(:model_name) { 'qwen4' }
   let(:config) do
     ActiveSupport::OrderedOptions[
+      backend: 'llama_cpp',
       uri_base: 'http://10.0.0.11:8989',
       model_match: 'qwen4',
       lora: [{ id: 0, scale: 1.0 }],
@@ -29,7 +30,7 @@ RSpec.describe LocalInferenceApi::LlamaCppBackend do
 
   describe '#probe_model' do
     it 'returns the matching served model, with vision capability from /props' do
-      expect(backend.probe_model).to eq('id' => model_name, 'capabilities' => ['vision'])
+      expect(backend.probe_model).to eq('id' => model_name, 'name' => model_name, 'capabilities' => ['vision'])
     end
 
     it 'reports no vision when /props says so' do
@@ -70,6 +71,21 @@ RSpec.describe LocalInferenceApi::LlamaCppBackend do
       allow(conn).to receive(:get).and_raise Faraday::TimeoutError
 
       expect(backend.loaded_model(model_name)).to be_nil
+    end
+  end
+
+  # The facade (LocalInferenceApi.available_model) keys off the probe's 'name', which llama.cpp's
+  # /v1/models doesn't have ('id') -- a mapping match_served_model has to get right
+  describe 'through LocalInferenceApi' do
+    around do |example|
+      LocalInferenceApi.reset!
+      example.run
+      LocalInferenceApi.reset!
+    end
+
+    it 'makes the served model available to callers' do
+      expect(LocalInferenceApi.available_model).to eq model_name
+      expect(LocalInferenceApi.vision?).to be true
     end
   end
 
