@@ -21,6 +21,23 @@ RSpec.describe LocalInferenceApi do
     allow(conn).to receive(:get).with('api/tags') { instance_double(Faraday::Response, body: tags_body) }
   end
 
+  describe 'backend selection' do
+    it 'defaults to Ollama, and follows local_llm.backend' do
+      expect(described_class.send(:backend)).to be_a LocalInferenceApi::OllamaChatBackend
+
+      config.backend = 'llama_cpp'
+      described_class.reset!
+
+      expect(described_class.send(:backend)).to be_a LocalInferenceApi::LlamaCppBackend
+    end
+
+    it 'raises on an unknown backend (a config typo should be loud, not silently fall back)' do
+      config.backend = 'llama'
+
+      expect { described_class.send(:backend) }.to raise_error ArgumentError, /unknown local_llm.backend/
+    end
+  end
+
   describe '.available_model' do
     it 'returns matching installed model' do
       expect(described_class.available_model).to eq model_name
@@ -137,12 +154,11 @@ RSpec.describe LocalInferenceApi do
   describe '.run_chat_completion' do
     let(:messages) { [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi' }] }
     let(:posted) { {} }
-    # Ollama streams one JSON object per line; network chunks don't line up with lines
+    # Ollama streams one JSON object per line (each ending with \n); network chunks don't line up with lines
     let(:chunks) do
       [
         %({"message":{"role":"assistant","content":" lol"},"done":false}\n{"message":{"role":"assistant","con),
-        %(tent":"\\nno "},"done":false}\n),
-        %({"message":{"role":"assistant","content":""},"done":true,"eval_count":2}) # no trailing newline
+        %(tent":"\\nno "},"done":false}\n{"message":{"role":"assistant","content":""},"done":true,"eval_count":2}\n)
       ]
     end
 
@@ -216,11 +232,18 @@ RSpec.describe LocalInferenceApi do
     end
 
     it 'raises ResponseError (a Faraday::Error) when Ollama streams an error' do
-      chunks << %(\n{"error":"model runner has unexpectedly stopped"}\n)
+      chunks << %({"error":"model runner has unexpectedly stopped"}\n)
 
       expect { run }.to raise_error(described_class::ResponseError, /unexpectedly stopped/) { |e|
         expect(e).to be_a Faraday::Error
       }
+    end
+
+    it 'ignores the trailing newline each of Ollama\'s streamed lines ends with' do
+      chunk = { message: { role: 'assistant', content: 'hi' }, done: true }.to_json
+      chunks.replace(["#{chunk}\n\n"])
+
+      expect(run).to eq 'hi'
     end
 
     it 'raises ResponseError for a malformed line' do
@@ -310,7 +333,7 @@ RSpec.describe LocalInferenceApi do
     before { allow(described_class).to receive(:connection).and_call_original }
 
     it 'connects to uri_base with given timeout, short connect timeout, raising on HTTP errors' do
-      faraday = described_class.send(:connection, timeout: 42)
+      faraday = described_class.connection(timeout: 42)
 
       expect(faraday.url_prefix.to_s).to eq 'http://10.0.0.11:11434/'
       expect(faraday.options.timeout).to eq 42

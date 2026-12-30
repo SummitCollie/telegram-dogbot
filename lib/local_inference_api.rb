@@ -1,21 +1,23 @@
 # frozen_string_literal: true
 
-# Self-hosted Ollama server, used opportunistically: only while it's reachable AND has a model
-# matching `local_llm.model_match` installed (Ollama loads it on demand).
-# Callers should fall back to the cloud provider when `available_model` is nil.
+# Self-hosted LLM server, used opportunistically: only while it's reachable AND serves a model
+# matching `local_llm.model_match`. Callers should fall back to the cloud provider when
+# `available_model` is nil.
 #
-# Uses Ollama's native API rather than its OpenAI-compatible one, which can't set per-request
-# `options` (num_ctx, top_k, ...) and doesn't report load/prompt processing stats.
-# https://github.com/ollama/ollama/blob/main/docs/api.md
+# The server dialect comes from `local_llm.backend` (see Backend): 'ollama' (default) or
+# 'llama_cpp'; switching is a credentials change, so rolling back is a one-liner. Both keep the
+# model resident, probes at most once per RECHECK_INTERVAL, and stream completions piece by piece.
 class LocalInferenceApi
   PROBE_TIMEOUT = 3 # seconds; also the connect timeout for chat requests
   CHAT_TIMEOUT = 240 # seconds per read: nothing is streamed while the model loads and reads the prompt
   RECHECK_INTERVAL = 1.minute
-  MIN_TOKENS_FOR_SPEED = 500 # mostly-cached prompts don't say much about prompt processing speed
+  MIN_TOKENS_FOR_SPEED = Backend::MIN_TOKENS_FOR_SPEED
   MUTEX = Mutex.new
+  # `local_llm.backend`: 'ollama' (default) or 'llama_cpp'
+  BACKENDS = { 'ollama' => OllamaChatBackend, 'llama_cpp' => LlamaCppBackend }.freeze
 
-  # Error reported in Ollama's response body. A Faraday::Error, so callers fall back like for HTTP errors.
-  class ResponseError < Faraday::Error; end
+  # Backends raise this for errors reported in the response body (see Backend::ResponseError)
+  ResponseError = Backend::ResponseError
 
   class << self
     def config
@@ -26,13 +28,13 @@ class LocalInferenceApi
       config&.uri_base.present?
     end
 
-    # Name of the matching installed model if the local server is usable, otherwise nil.
+    # Name of the matching served model if the local server is usable, otherwise nil.
     # Server is re-probed at most once per RECHECK_INTERVAL.
     def available_model
       return unless enabled?
 
       MUTEX.synchronize do
-        update_model(probe_model) if @checked_at.nil? || @checked_at < RECHECK_INTERVAL.ago
+        update_model(backend.probe_model) if @checked_at.nil? || @checked_at < RECHECK_INTERVAL.ago
         @model
       end
     end
@@ -52,44 +54,31 @@ class LocalInferenceApi
       end
     end
 
-    # `model_params` are merged into Ollama's `options` (e.g. temperature), and `request_params` override
-    # `local_llm.request_params` (e.g. { think: false }). Messages may have `images` (base64 strings).
+    # `request_params` override `local_llm.request_params` (e.g. { think: false }); both are in the
+    # backend's dialect (llama.cpp body params with `backend: llama_cpp`, Ollama's with ollama).
+    # `model_params` are per-call settings (temperature, num_predict, ...). Messages may have
+    # `images` (base64 strings).
     # Yields each piece of streamed output, if given a block, with its kind: :content, or :thinking
     # (which isn't part of the returned output).
-    def run_chat_completion(model:, messages:, model_params:, request_params: {})
-      result = +''
-      body = chat_request_body(model, messages, model_params, request_params)
-      each_streamed_chunk('api/chat', body) do |chunk|
-        content = chunk.dig('message', 'content').to_s
-        thinking = chunk.dig('message', 'thinking').to_s
-        result << content
-        if block_given?
-          yield thinking, :thinking if thinking.present?
-          yield content, :content if content.present?
-        end
-        record_prompt_speed(chunk) if chunk['done']
-      end
-
-      result.strip
+    def run_chat_completion(model:, messages:, model_params:, request_params: {}, &)
+      backend.run_chat_completion(model:, messages:, model_params:, request_params:, &)
     end
 
-    # Info about `model` if it's currently loaded in memory ({ 'name', 'context_length', ... }), otherwise nil.
-    # https://github.com/ollama/ollama/blob/main/docs/api.md#list-running-models
-    def loaded_model(model)
-      body = JSON.parse(connection(timeout: PROBE_TIMEOUT).get('api/ps').body)
-      models = body.is_a?(Hash) ? Array(body['models']) : []
-
-      models.find { |m| m.is_a?(Hash) && m['name'] == model }
-    rescue Faraday::Error, JSON::ParserError
-      nil
-    end
+    # Info about `model` if it's currently loaded in memory ({ 'name', 'context_length', ... }), otherwise nil
+    delegate :loaded_model, to: :backend
 
     # Uncached prompt tokens processed per second, measured on the last big enough request (for ETAs)
     attr_reader :prompt_tokens_per_second
 
+    # Backends report measurements here (Backend#record_prompt_speed)
+    def record_prompt_speed=(tokens_per_second)
+      @prompt_tokens_per_second = tokens_per_second
+    end
+
     # For tests
     def reset!
       MUTEX.synchronize do
+        @backend = nil
         @model = nil
         @vision = nil
         @checked_at = nil
@@ -97,61 +86,7 @@ class LocalInferenceApi
       end
     end
 
-    private
-
-    # `local_llm.request_params` holds model-specific Ollama params, e.g. { think: false, options: { num_ctx: ... } }
-    #
-    # `truncate: false`: otherwise, when Ollama's estimate of the prompt (768 tokens per image, however small)
-    # exceeds num_ctx, it drops the oldest messages -- a few more for every reply in a busy chat, so the prompt's
-    # start keeps changing and none of it can be reused from cache. Callers fit prompts to num_ctx instead (see
-    # LLM::ReplyJob); one that's still too long fails with an HTTP 400 (and falls back).
-    def chat_request_body(model, messages, model_params, request_params)
-      params = config.request_params.to_h.deep_symbolize_keys
-      options = { **params.fetch(:options, {}), **model_params }
-
-      { truncate: false, **params, **request_params, model:, messages:, stream: true, options: }
-    end
-
-    # Yields each parsed line of Ollama's streamed (newline-delimited JSON) response
-    def each_streamed_chunk(path, body, &)
-      buffer = +''
-
-      connection(timeout: CHAT_TIMEOUT).post(path, body.to_json) do |req|
-        req.options.on_data = proc do |data, _bytes_received|
-          buffer << data
-          parse_complete_lines(buffer, &)
-        end
-      end
-
-      buffer << "\n" # last line may not end with a newline
-      parse_complete_lines(buffer, &)
-    end
-
-    # Final chunk has stats: https://github.com/ollama/ollama/blob/main/docs/api.md#response-10
-    def record_prompt_speed(final_chunk)
-      processed = final_chunk['prompt_eval_count'].to_i - final_chunk['prompt_eval_cached_count'].to_i
-      seconds = final_chunk['prompt_eval_duration'].to_i / 1e9
-      return if processed < MIN_TOKENS_FOR_SPEED || seconds <= 0
-
-      @prompt_tokens_per_second = processed / seconds
-    end
-
-    def parse_complete_lines(buffer)
-      while (line = buffer.slice!(/\A.*\n/))
-        yield parse_chunk(line) if line.strip.present?
-      end
-    end
-
-    def parse_chunk(line)
-      chunk = JSON.parse(line)
-      raise ResponseError, "Unexpected response: #{line.truncate(200)}" unless chunk.is_a?(Hash)
-      raise ResponseError, "Ollama error: #{chunk['error']}" if chunk['error']
-
-      chunk
-    rescue JSON::ParserError
-      raise ResponseError, "Unexpected response: #{line.truncate(200)}"
-    end
-
+    # Faraday connection to the server, raising on HTTP errors (used by the backends)
     def connection(timeout:)
       Faraday.new(url: config.uri_base, request: { timeout:, open_timeout: PROBE_TIMEOUT }) do |f|
         f.headers['Content-Type'] = 'application/json'
@@ -159,14 +94,13 @@ class LocalInferenceApi
       end
     end
 
-    # Matching installed model's info ({ 'name', 'capabilities', ... }), or nil
-    def probe_model
-      body = JSON.parse(connection(timeout: PROBE_TIMEOUT).get('api/tags').body)
-      models = body.is_a?(Hash) ? Array(body['models']) : []
+    private
 
-      models.find { |m| m.is_a?(Hash) && m['name'].is_a?(String) && m['name'].include?(config.model_match) }
-    rescue Faraday::Error, JSON::ParserError
-      nil
+    def backend
+      @backend ||= begin
+        name = config&.backend.to_s.presence || 'ollama'
+        BACKENDS.fetch(name) { raise ArgumentError, "unknown local_llm.backend: #{name.inspect}" }.new
+      end
     end
 
     def update_model(model_info)
