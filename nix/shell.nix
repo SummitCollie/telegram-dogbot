@@ -27,7 +27,7 @@ pkgs.mkShell {
   ];
 
   packages = with pkgs; [
-    inputs.bundix.packages.${pkgs.stdenv.hostPlatform.system}.default
+    bundix
     postgresql_18
 
     # Protect the process-compose environment from Nix GC

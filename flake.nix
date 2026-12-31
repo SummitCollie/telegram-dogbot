@@ -8,9 +8,6 @@
     ruby-nix.url = "github:inscapist/ruby-nix";
     ruby-nix.inputs.nixpkgs.follows = "nixpkgs";
 
-    bundix.url = "github:inscapist/bundix/main";
-    bundix.inputs.nixpkgs.follows = "nixpkgs";
-
     # Ruby versions
     bob-ruby.url = "github:bobvanderlinden/nixpkgs-ruby";
     bob-ruby.inputs.nixpkgs.follows = "nixpkgs";

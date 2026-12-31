@@ -125,7 +125,6 @@ telegram-dogbot.inputs = {
   nixpkgs.follows = "nixpkgs";
 
   # Only used by the dev shell, not the NixOS module
-  bundix.follows = "";
   process-compose.follows = "";
   services-flake.follows = "";
 };

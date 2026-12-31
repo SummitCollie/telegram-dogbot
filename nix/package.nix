@@ -6,17 +6,25 @@ let
     file = ../.ruby-version;
   }).override {
     docSupport = true;
-    parallelBuild = false; # Required by docSupport for ruby < 3.4
+    parallelBuild = true;
   };
 
-  gemset = import ../gemset.nix;
+  # bundix probes rubygems for precompiled platform variants and records them
+  # regardless of the Gemfile's force_ruby_platform. ffi's x86_64-linux binary
+  # gem ships ABIs only up to 4.0, so drop its targets and let ruby-nix build
+  # the plain ruby-platform gem from source.
+  gemset = builtins.mapAttrs
+    (name: spec:
+      if name == "ffi" then spec // { targets = [ ]; } else spec
+    )
+    (import ../gemset.nix);
 
   # If you want to override gem build config, see
   # https://github.com/NixOS/nixpkgs/blob/master/pkgs/development/ruby-modules/gem-config/default.nix
   gemConfig = { };
 
   # Manage bundler dependencies through nix
-  # init gemset.nix with: `nix run github:inscapist/bundix/main -- -l`
+  # init gemset.nix with: `bundix -l` (pkgs.bundix, provided by the dev shell)
   rubyNix = inputs.ruby-nix.lib pkgs;
   railsEnv = rubyNix {
     inherit gemset ruby;

@@ -92,14 +92,14 @@ class LocalInferenceApi
 
     # Yields each line of the streamed response (newline-delimited), up to and including the last
     # line of the body, which may not end with a newline
-    def each_streamed_line(path, body, &block)
+    def each_streamed_line(path, body, &)
       buffer = +''
 
       LocalInferenceApi.connection(timeout: LocalInferenceApi::CHAT_TIMEOUT).post(path, body.to_json) do |req|
-        req.options.on_data = proc { |data, _bytes_received| parse_complete_lines(buffer << data, &block) }
+        req.options.on_data = proc { |data, _bytes_received| parse_complete_lines(buffer << data, &) }
       end
 
-      parse_complete_lines(buffer << "\n", &block)
+      parse_complete_lines(buffer << "\n", &)
     end
 
     def parse_complete_lines(buffer)

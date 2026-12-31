@@ -577,7 +577,7 @@ RSpec.describe LLM::ReplyJob do
     let(:vision_model_up) { true }
     let(:image_base64) { Base64.strict_encode64('photo bytes') }
 
-    def api_message_for(db_message, **options)
+    def api_message_for(db_message, **)
       Telegram::Bot::Types::Message.new(
         message_id: db_message.api_id,
         text: db_message.text,
@@ -585,7 +585,7 @@ RSpec.describe LLM::ReplyJob do
         chat: { id: chat.api_id, type: 'group', title: chat.title },
         from: { id: db_message.user.api_id, is_bot: false, first_name: db_message.user.first_name,
                 username: db_message.user.username },
-        **options
+        **
       )
     end
 

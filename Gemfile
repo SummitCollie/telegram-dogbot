@@ -5,7 +5,7 @@ source 'https://rubygems.org'
 ruby File.read('.ruby-version').strip
 
 # Bundle edge Rails instead: gem "rails", github: "rails/rails", branch: "main"
-gem 'rails', '~> 7.1.3', '>= 7.1.3.4'
+gem 'rails', '~> 8.1.4', '>= 8.1.4.1'
 
 # Use postgresql as the database for Active Record
 gem 'pg', '~> 1.1'
@@ -43,6 +43,8 @@ gem 'ostruct'
 gem 'ruby-openai'
 gem 'ruby-readability', require: 'readability'
 gem 'ruby-vips', '~> 2.3', require: 'vips' # resizing images sent as files (libvips is set up by nixpkgs)
+# The precompiled x86_64-linux ffi gem ships ABIs only up to 4.0; build from source instead
+gem 'ffi', force_ruby_platform: true
 gem 'telegram-bot'
 gem 'telegram-bot-types'
 gem 'unicode-name'
@@ -54,7 +56,7 @@ group :development, :test do
   gem 'faker'
   gem 'pry'
   gem 'pry-byebug'
-  gem 'rspec-rails', '~> 6.1.3'
+  gem 'rspec-rails', '~> 8.1'
 end
 
 group :development do
