@@ -46,6 +46,11 @@ Rails.application.configure do
   # ActionMailer::Base.deliveries array.
   config.action_mailer.delivery_method = :test
 
+  # application.rb sets :async globally, but Rails 8.1's ActiveJob::TestHelper
+  # no longer swaps in the test adapter over an explicitly configured one, so
+  # jobs would really enqueue (and run!) during specs. Pin :test here instead.
+  config.active_job.queue_adapter = :test
+
   # Print deprecation notices to the stderr.
   config.active_support.deprecation = :stderr
 
