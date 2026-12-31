@@ -45,11 +45,11 @@ class LocalInferenceApi
       MUTEX.synchronize { @vision } || false
     end
 
-    # Called when a request to the local server fails, so subsequent requests
+    # Called when a request to the local server fails (a Faraday::Error), so subsequent requests
     # go straight to the fallback until the next probe
     def mark_unavailable!(error)
       MUTEX.synchronize do
-        TelegramTools.logger.warn("Local LLM request failed (#{error.class}: #{error.message})")
+        TelegramTools.logger.warn("Local LLM request failed (#{error.class}: #{error.message}#{server_said(error)})")
         update_model(nil)
       end
     end
@@ -114,6 +114,13 @@ class LocalInferenceApi
       @model = model
       @vision = Array(model_info&.dig('capabilities')).include?('vision')
       @checked_at = Time.current
+    end
+
+    # HTTP errors' Faraday message doesn't carry the response, but its body is where the server
+    # explains itself -- e.g. llama.cpp's 400 for an image it can't decode says so right there
+    def server_said(error)
+      body = error.response_body
+      body.present? ? ", server said: #{body.to_s.truncate(300)}" : ''
     end
   end
 end

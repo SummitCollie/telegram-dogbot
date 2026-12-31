@@ -250,8 +250,11 @@ module LLM
     def api_message_image(message)
       return unless @db_chat.vision_enabled? && message.image_file_id.present?
 
-      Base64.strict_encode64(TelegramTools.download_file(message.image_file_id))
-    rescue Telegram::Bot::Error => e
+      data = TelegramTools.download_file(message.image_file_id)
+      # Same as LLM::DescribeImageJob#download: only photos are guaranteed JPEGs the server can decode
+      data = TelegramTools.compress_image(data) unless message.attachment_type == 'photo'
+      Base64.strict_encode64(data)
+    rescue Telegram::Bot::Error, Vips::Error => e
       TelegramTools.logger.warn("Leaving image out of reply prompt: #{e.message}")
       nil
     end

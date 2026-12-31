@@ -93,6 +93,9 @@ RSpec.describe LLM::DescribeImageJob do
   end
 
   describe 'stickers' do
+    # Static stickers are WebP, which llama.cpp's server can't decode (see #download)
+    before { allow(TelegramTools).to receive(:compress_image).and_return 'small jpeg' }
+
     it 'describes them once, without storing their image' do
       perform(sticker)
 
@@ -101,6 +104,14 @@ RSpec.describe LLM::DescribeImageJob do
       expect(StickerDescription.find_by(file_unique_id: 'sticker_uid').description).to eq 'a red sports car'
       expect(LocalInferenceApi).to have_received(:run_chat_completion)
         .with(hash_including(messages: [hash_including(content: include('Its emoji: 🙂'))]))
+    end
+
+    it 'sends a JPEG-normalized sticker, not the downloaded WebP' do
+      perform(sticker)
+
+      expect(TelegramTools).to have_received(:compress_image).with('image bytes')
+      expect(LocalInferenceApi).to have_received(:run_chat_completion)
+        .with(hash_including(messages: [hash_including(images: [Base64.strict_encode64('small jpeg')])]))
     end
 
     it 'reuses the description from when the sticker was sent before' do

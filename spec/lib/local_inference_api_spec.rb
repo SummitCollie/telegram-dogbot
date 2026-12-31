@@ -149,6 +149,17 @@ RSpec.describe LocalInferenceApi do
         expect(described_class.available_model).to eq model_name
       end
     end
+
+    it 'logs the server\'s explanation of HTTP errors, which Faraday leaves out of the message' do
+      log = StringIO.new
+      allow(TelegramTools).to receive(:logger).and_return(Logger.new(log))
+      error = Faraday::BadRequestError.new('the server responded with status 400')
+      allow(error).to receive(:response_body).and_return('{"error":{"message":"Failed to load image"}}')
+
+      described_class.mark_unavailable!(error)
+
+      expect(log.string).to include('Faraday::BadRequestError', 'Failed to load image')
+    end
   end
 
   describe '.run_chat_completion' do

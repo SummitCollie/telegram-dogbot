@@ -80,7 +80,10 @@ module LLM
     # Photos and image files are kept for prompts. Other images are only needed for describing them.
     def download(message)
       data = TelegramTools.download_file(message.image_file_id)
-      data = TelegramTools.compress_image(data) if message.document?
+      # Everything but photos goes through libvips: Telegram delivers photos as JPEGs already within
+      # MAX_IMAGE_SIZE, but static stickers are WebP -- which llama.cpp's server can't decode unless
+      # it's built with ffmpeg (nixpkgs doesn't) -- and documents can be any format or size
+      data = TelegramTools.compress_image(data) unless message.photo?
       message.create_image!(data:) if message.photo? || message.document?
       data
     end

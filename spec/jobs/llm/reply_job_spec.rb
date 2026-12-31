@@ -732,6 +732,17 @@ RSpec.describe LLM::ReplyJob do
         expect(messages.last[:content]).to start_with "##{target.message_id} "
       end
 
+      it 'normalizes a sticker target to JPEG, which inference servers can always decode' do
+        allow(TelegramTools).to receive(:compress_image).and_return 'small jpeg'
+        target = api_message_for(old_human_message, sticker: { file_id: 'old_sticker', width: 512, height: 512 })
+        old_human_message.destroy!
+
+        messages = reply_to(api_message_for(human_message, reply_to_message: target))
+
+        expect(TelegramTools).to have_received(:compress_image).with('photo bytes')
+        expect(messages.last).to include(images: [Base64.strict_encode64('small jpeg')])
+      end
+
       it "notes when the image of a message that was never stored couldn't be loaded" do
         allow(TelegramTools).to receive(:download_file).and_raise Telegram::Bot::Error, 'timed out'
         target = api_message_for(old_human_message, photo: [{ file_id: 'old_photo', width: 800, height: 600 }])
